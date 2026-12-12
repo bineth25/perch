@@ -3,7 +3,7 @@ name: perch
 on:
   schedule:
     # Every 10 minutes (UTC; offset from :00 because GitHub delays top-of-hour runs). Public repo, so
-    # Actions minutes are free. It rests 1-6 am local time anyway (quiet_hours in the config).
+    # Actions minutes are free. quiet_hours in the config can pause it at night ([0, 0] = never).
     # In a private repo (2,000 free minutes a month), use these three lines instead and set
     # "run_every_min": 30 in the config, about 1,200 minutes a month:
     #   - cron: "34 0 * * *"         # 06:04 local
