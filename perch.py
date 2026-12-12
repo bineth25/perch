@@ -1020,13 +1020,16 @@ def update_health(cfg, labels, results, stats, send=True):
         if err is None and n == 0 and empty_is_broken:
             err = "empty page"
         limit = int(src.get("warn_after") or (warn_after if is_company else cfg.get("board_warn_after", 2)))
+        if not src.get("warn_after") and re.search(r"\b(403|429)\b", err or ""):
+            # refused: some of GitHub's servers get turned away and others don't, so give it about an hour
+            limit = max(limit, int(cfg.get("refused_warn_after", 6)))
         if err is not None:
             st["f"] = st.get("f", 0) + 1
             st.setdefault("since", stamp)
             st["why"] = err
-            if st["f"] == limit:
+            if st["f"] >= limit and not st.get("w"):
                 msgs.append(f"⚠️ <b>{label} isn't working</b>\n"
-                            f"{limit} checks in a row failed, since {st['since']}.\n"
+                            f"{st['f']} checks in a row failed, since {st['since']}.\n"
                             f"<i>Reason: {e(err)}</i>\n\n"
                             f"No jobs will come from it until it recovers. The site may be down or may have "
                             f"changed its layout. You'll get a ✅ when it's back.")
@@ -1057,10 +1060,8 @@ def update_health(cfg, labels, results, stats, send=True):
         y = days.get(yesterday)
         if y:
             names = [n for n, s in sources.items() if s.get("enabled", True)]
-            broken = [labels.get(n, n) for n in names
-                      if src_state.get(fingerprint(f"health:{n}"), {}).get("f", 0) >=
-                      int(sources[n].get("warn_after") or (warn_after if (sources[n]["type"] in COMPANY_TYPES
-                          or sources[n].get("company")) else cfg.get("board_warn_after", 2)))]
+            # the ones you were warned about that haven't come back yet
+            broken = [labels.get(n, n) for n in names if src_state.get(fingerprint(f"health:{n}"), {}).get("w")]
             day = datetime.strptime(yesterday, "%Y-%m-%d").strftime("%a %d %b")
             lines = ["☀️ <b>Good morning!</b>", f"Here's how yesterday went ({day}):", "",
                      f"📬 <b>{plural(y['sent'], 'job')}</b> sent to you" if y["sent"]
