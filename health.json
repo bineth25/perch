@@ -1,1 +1,31 @@
-{}
+{
+ "days": {
+  "2026-12-12": {
+   "checks": 4,
+   "errors": 2,
+   "new": 0,
+   "runs": 1,
+   "sent": 0
+  }
+ },
+ "loft": "no url",
+ "reported": "2026-12-11",
+ "src": {
+  "0eddcf5c71e7cee25f39": {
+   "f": 1,
+   "since": "Sat 12 Dec, 06:59 PM",
+   "why": "HTTPError 429"
+  },
+  "44a3e1b195244d6d39c1": {
+   "f": 1,
+   "since": "Sat 12 Dec, 06:59 PM",
+   "why": "HTTPError 403"
+  },
+  "ba946fa96f9a065335c4": {
+   "ok": "2026-12-12"
+  },
+  "c520fa429375b1c370de": {
+   "ok": "2026-12-12"
+  }
+ }
+}
