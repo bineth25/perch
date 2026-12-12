@@ -76,5 +76,5 @@
   ],
   "allowed_locations": [],
   "max_age_days": 14,
-  "flight_every_min": 10
+  "run_every_min": 10
 }

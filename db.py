@@ -1,8 +1,8 @@
-"""The loft: the pigeon's long-term memory in Postgres (optional).
+"""The database: perch's long-term memory in Postgres (optional).
 
-Set PIGEON_DB_URL to a Postgres connection string and every flight is written
-to the `pigeon` schema (see loft/001_nest.sql). If the variable is missing or
-the database can't be reached, the pigeon carries on exactly as before: the loft
+Set PERCH_DB_URL to a Postgres connection string and every run is written
+to the `perch` schema (see db/001_schema.sql). If the variable is missing or
+the database can't be reached, perch carries on exactly as before: the database
 never decides what gets sent, it only remembers.
 """
 
@@ -11,7 +11,7 @@ import sys
 try:
     import psycopg
     from psycopg.types.json import Jsonb
-except ImportError:  # the loft is optional
+except ImportError:  # the database is optional
     psycopg = None
 
 
@@ -31,7 +31,7 @@ def why(exc):
     return type(exc).__name__
 
 
-class Loft:
+class Database:
     last_problem = None   # read by the health notes
 
     def __init__(self, conn):
@@ -40,11 +40,11 @@ class Loft:
     @classmethod
     def open(cls, url):
         if not url:
-            Loft.last_problem = "no url"
+            Database.last_problem = "no url"
             return None
         if psycopg is None:
-            Loft.last_problem = "no driver"
-            print("loft: psycopg not installed", file=sys.stderr)
+            Database.last_problem = "no driver"
+            print("db: psycopg not installed", file=sys.stderr)
             return None
         try:
             # prepare_threshold=None keeps it friendly with connection poolers. Poolers such as
@@ -52,34 +52,34 @@ class Loft:
             # the role instead (alter role ... set statement_timeout = '30s').
             extra = {} if "-pooler." in url else {"options": "-c statement_timeout=30000"}
             conn = psycopg.connect(url, connect_timeout=10, prepare_threshold=None, **extra)
-            Loft.last_problem = None
+            Database.last_problem = None
             return cls(conn)
         except Exception as exc:  # never print the message: it can contain the host
-            Loft.last_problem = why(exc)
-            print(f"loft: unavailable ({Loft.last_problem})", file=sys.stderr)
+            Database.last_problem = why(exc)
+            print(f"db: unavailable ({Database.last_problem})", file=sys.stderr)
             return None
 
     def record(self, windows, results, items, stats):
         """windows: {key: (label, type)}; results: {key: (n_items or None, error or None)};
-        items: dicts from the readers, with optional _fp/_liked/_stars/_tags/_cooed;
+        items: dicts from the readers, with optional _fp/_liked/_stars/_tags/_sent;
         stats: checks/errors/new/sent. Returns True if everything was stored."""
         try:
             with self.conn.transaction(), self.conn.cursor() as cur:
                 cur.executemany(
-                    """insert into pigeon.windows (key, label, kind) values (%s, %s, %s)
+                    """insert into perch.windows (key, label, kind) values (%s, %s, %s)
                        on conflict (key) do update set label = excluded.label, kind = excluded.kind,
                        updated_at = now()
                        where (windows.label, windows.kind) is distinct from (excluded.label, excluded.kind)""",
                     [(k, label, kind) for k, (label, kind) in windows.items()])
                 cur.execute(
-                    """insert into pigeon.flights (checks, errors, fresh, cooed)
+                    """insert into perch.runs (checks, errors, fresh, sent)
                        values (%s, %s, %s, %s) returning id""",
                     (stats.get("checks", 0), stats.get("errors", 0), stats.get("new", 0), stats.get("sent", 0)))
-                flight = cur.fetchone()[0]
+                run = cur.fetchone()[0]
                 cur.executemany(
-                    """insert into pigeon.visits (flight_id, window_key, ok, items, error)
+                    """insert into perch.visits (run_id, window_key, ok, items, error)
                        values (%s, %s, %s, %s, %s)""",
-                    [(flight, k, err is None, n, err) for k, (n, err) in results.items()])
+                    [(run, k, err is None, n, err) for k, (n, err) in results.items()])
                 rows, done = [], set()
                 for it in items:
                     if it["_fp"] in done:
@@ -87,102 +87,102 @@ class Loft:
                     done.add(it["_fp"])
                     rows.append((it["_fp"], it["source"], it["title"][:500], it.get("org"), it.get("place"),
                                  it.get("kind"), it.get("link"), it.get("published"), it.get("_liked"),
-                                 it.get("_stars"), it.get("_tags"), it.get("_cooed"), it.get("_closes")))
+                                 it.get("_stars"), it.get("_tags"), it.get("_sent"), it.get("_closes")))
                 cur.executemany(
-                    """insert into pigeon.crumbs (fp, window_key, title, org, place, kind, link, published_at,
-                                                 liked, stars, tags, cooed_at, closes_on)
+                    """insert into perch.jobs (fp, window_key, title, org, place, kind, link, published_at,
+                                                 liked, stars, tags, sent_at, closes_on)
                        values (%s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s)
                        on conflict (fp) do update set
                          last_seen_at = now(),
                          title = excluded.title, org = excluded.org, place = excluded.place,
                          kind = excluded.kind, link = excluded.link,
-                         published_at = coalesce(excluded.published_at, crumbs.published_at),
-                         liked = coalesce(excluded.liked, crumbs.liked),
-                         stars = coalesce(excluded.stars, crumbs.stars),
-                         tags = coalesce(excluded.tags, crumbs.tags),
-                         cooed_at = coalesce(crumbs.cooed_at, excluded.cooed_at),
-                         closes_on = coalesce(excluded.closes_on, crumbs.closes_on)""",
+                         published_at = coalesce(excluded.published_at, jobs.published_at),
+                         liked = coalesce(excluded.liked, jobs.liked),
+                         stars = coalesce(excluded.stars, jobs.stars),
+                         tags = coalesce(excluded.tags, jobs.tags),
+                         sent_at = coalesce(jobs.sent_at, excluded.sent_at),
+                         closes_on = coalesce(excluded.closes_on, jobs.closes_on)""",
                     rows)
-            print(f"loft: stored {len(results)} visits, {len(rows)} crumbs")
+            print(f"db: stored {len(results)} visits, {len(rows)} jobs")
             return True
         except Exception as exc:
-            Loft.last_problem = "write " + why(exc)
-            print(f"loft: write failed ({Loft.last_problem})", file=sys.stderr)
+            Database.last_problem = "write " + why(exc)
+            print(f"db: write failed ({Database.last_problem})", file=sys.stderr)
             try:
                 self.conn.rollback()
             except Exception:
                 pass
             return False
 
-    def peck(self, fp, who, verdict):
-        """Done or Pass (see loft/006_perch_hands.sql). False if the crumb isn't in the loft."""
+    def tap(self, fp, who, verdict):
+        """Done or Pass (see db/006_perch_hands.sql). False if the job isn't in the database."""
         with self.conn.transaction(), self.conn.cursor() as cur:
-            cur.execute("select pigeon.peck(%s, %s, %s)", (fp, who, verdict))
+            cur.execute("select perch.tap(%s, %s, %s)", (fp, who, verdict))
             return bool(cur.fetchone()[0])
 
-    def unpeck(self, fp, who):
+    def untap(self, fp, who):
         with self.conn.transaction(), self.conn.cursor() as cur:
-            cur.execute("select pigeon.unpeck(%s, %s)", (fp, who))
+            cur.execute("select perch.untap(%s, %s)", (fp, who))
 
     def set_status(self, fp, who, status):
         """interview | offer | rejected | applied | waiting. The status now stored, or None."""
         with self.conn.transaction(), self.conn.cursor() as cur:
-            cur.execute("select pigeon.set_status(%s, %s, %s)", (fp, who, status))
+            cur.execute("select perch.set_status(%s, %s, %s)", (fp, who, status))
             return cur.fetchone()[0]
 
-    # ---- applications: what a perch went for, summarised for later ----
+    # ---- applications: what each user applied for, summarised for later ----
 
     def pending_applications(self, limit=3):
         with self.conn.transaction(), self.conn.cursor() as cur:
             cur.execute("""select a.id, a.who, a.title, a.org, a.link, a.attempts, c.window_key
-                           from pigeon.applications a join pigeon.crumbs c using (fp)
+                           from perch.applications a join perch.jobs c using (fp)
                            where a.summary_state = 'pending' order by a.applied_at limit %s""", (limit,))
             cols = [d.name for d in cur.description]
             return [dict(zip(cols, r)) for r in cur.fetchall()]
 
     def save_summary(self, app_id, state, raw_text=None, company=None, role=None, skills=None, closing=None):
         with self.conn.transaction(), self.conn.cursor() as cur:
-            cur.execute("""update pigeon.applications set summary_state = %s, raw_text = coalesce(%s, raw_text),
+            cur.execute("""update perch.applications set summary_state = %s, raw_text = coalesce(%s, raw_text),
                              summary_company = %s, summary_role = %s, skills = %s, closing = %s,
                              attempts = attempts + 1, updated_at = now() where id = %s""",
                         (state, raw_text, company, role, skills, closing, app_id))
 
     def retry_later(self, app_id, give_up_after=4):
         with self.conn.transaction(), self.conn.cursor() as cur:
-            cur.execute("""update pigeon.applications set attempts = attempts + 1, updated_at = now(),
+            cur.execute("""update perch.applications set attempts = attempts + 1, updated_at = now(),
                              summary_state = case when attempts + 1 >= %s then 'failed' else summary_state end
                            where id = %s returning summary_state""", (give_up_after, app_id))
             return cur.fetchone()[0]
 
-    # ---- the oracle's opinions and the perches' past choices ----
+    # ---- the oracle's opinions and users' past choices ----
 
     def recent_choices(self, limit=15):
         """[(verdict, title, org)] most recent first, for teaching the oracle."""
         with self.conn.transaction(), self.conn.cursor() as cur:
-            cur.execute("""(select p.verdict, c.title, c.org from pigeon.pecks p join pigeon.crumbs c using (fp)
+            cur.execute("""(select p.verdict, c.title, c.org from perch.taps p join perch.jobs c using (fp)
                             where p.verdict = 'done' and c.window_key <> 'practice' order by p.at desc limit %s)
                            union all
-                           (select p.verdict, c.title, c.org from pigeon.pecks p join pigeon.crumbs c using (fp)
+                           (select p.verdict, c.title, c.org from perch.taps p join perch.jobs c using (fp)
                             where p.verdict = 'pass' and c.window_key <> 'practice' order by p.at desc limit %s)""",
                         (limit, limit))
             return cur.fetchall()
 
     def save_opinions(self, rows):
-        """rows: [(fp, fit, stars, reason)]; the crumbs must already be stored."""
+        """rows: [(fp, fit, stars, reason)]; the jobs must already be stored."""
         with self.conn.transaction(), self.conn.cursor() as cur:
-            cur.executemany("""insert into pigeon.opinions (fp, fit, stars, reason)
-                               select %s, %s, %s, %s where exists (select 1 from pigeon.crumbs where fp = %s)
+            cur.executemany("""insert into perch.opinions (fp, fit, stars, reason)
+                               select %s, %s, %s, %s where exists (select 1 from perch.jobs where fp = %s)
                                on conflict (fp) do update set fit = excluded.fit, stars = excluded.stars,
                                  reason = excluded.reason, at = now()""",
                             [(fp, fit, st, rs, fp) for fp, fit, st, rs in rows])
 
     # ---- following up: repeats, how applications went, windows about to close ----
 
-    def recently_cooed(self, days=30):
-        """[(title, org, window_key, cooed_at)] of crumbs sent in the last `days`, to spot a post coming round again."""
+    def recently_sent(self, days=30):
+        """[(title, org, window_key, sent_at)] of jobs sent in the last `days`, to spot a post coming round again."""
         with self.conn.transaction(), self.conn.cursor() as cur:
-            cur.execute("""select title, org, window_key, cooed_at from pigeon.crumbs
-                           where cooed_at > now() - make_interval(days => %s) and window_key <> 'practice'""", (days,))
+            cur.execute("""select title, org, window_key, sent_at from perch.jobs
+                           where sent_at > now() - make_interval(days => %s) and window_key <> 'practice'""", (days,))
             return cur.fetchall()
 
     def quiet_applications(self, after_days=10, forget_days=45, per_person=3):
@@ -190,7 +190,7 @@ class Loft:
         with self.conn.transaction(), self.conn.cursor() as cur:
             cur.execute("""select id, fp, who, title, org, applied_at from (
                              select a.*, row_number() over (partition by who order by applied_at) as n
-                             from pigeon.applications a
+                             from perch.applications a
                              where status = 'applied'
                                and coalesce(nudged_at, applied_at) < now() - make_interval(days => %s)
                                and applied_at > now() - make_interval(days => %s)) q
@@ -202,17 +202,17 @@ class Loft:
         if not app_ids:
             return
         with self.conn.transaction(), self.conn.cursor() as cur:
-            cur.execute("update pigeon.applications set nudged_at = now() where id = any(%s)", (list(app_ids),))
+            cur.execute("update perch.applications set nudged_at = now() where id = any(%s)", (list(app_ids),))
 
     def closing_on(self, day):
-        """Sent crumbs closing on `day` that an active perch hasn't pecked: [{who, title, org, link}]."""
+        """Sent jobs closing on `day` that an active user hasn't tapped: [{who, title, org, link}]."""
         with self.conn.transaction(), self.conn.cursor() as cur:
             cur.execute("""select w.who, c.title, c.org, c.link
-                           from pigeon.crumbs c
-                           cross join (select distinct who from pigeon.pecks) w
-                           where c.closes_on = %s and c.cooed_at is not null and c.window_key <> 'practice'
-                             and not exists (select 1 from pigeon.pecks p where p.fp = c.fp and p.who = w.who)
-                           order by w.who, c.stars desc nulls last, c.cooed_at""", (day,))
+                           from perch.jobs c
+                           cross join (select distinct who from perch.taps) w
+                           where c.closes_on = %s and c.sent_at is not null and c.window_key <> 'practice'
+                             and not exists (select 1 from perch.taps p where p.fp = c.fp and p.who = w.who)
+                           order by w.who, c.stars desc nulls last, c.sent_at""", (day,))
             cols = [d.name for d in cur.description]
             return [dict(zip(cols, r)) for r in cur.fetchall()]
 
@@ -220,10 +220,10 @@ class Loft:
         """Read (value=None) or write a small JSON note."""
         with self.conn.transaction(), self.conn.cursor() as cur:
             if value is None:
-                cur.execute("select value from pigeon.notes where key = %s", (key,))
+                cur.execute("select value from perch.notes where key = %s", (key,))
                 row = cur.fetchone()
                 return row[0] if row else None
-            cur.execute("""insert into pigeon.notes (key, value) values (%s, %s)
+            cur.execute("""insert into perch.notes (key, value) values (%s, %s)
                            on conflict (key) do update set value = excluded.value, at = now()""",
                         (key, Jsonb(value)))
 

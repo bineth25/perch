@@ -1,7 +1,7 @@
 """The oracle: optional help from Google's Gemini (set GEMINI_API_KEY).
 
 Everything here fails soft: no key, a timeout or a bad answer returns None and the
-pigeon carries on with its own rules.
+perch carries on with its own rules.
 """
 
 import base64

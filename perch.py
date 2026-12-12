@@ -2,7 +2,7 @@
 """
 perch: watches a few web pages and pings you when something new shows up.
 
-Config comes from the PIGEON_CONFIG environment variable (a JSON string, kept
+Config comes from the PERCH_CONFIG environment variable (a JSON string, kept
 as a repo secret) or, locally, from config.json. See config.example.json.
 
 Notifier environment variables (all optional, use at least one):
@@ -41,7 +41,7 @@ from urllib.parse import urlencode, urljoin, urlparse, urlunparse
 import feedparser
 import requests
 
-from loft import Loft
+from db import Database
 import oracle
 
 ROOT = Path(__file__).resolve().parent
@@ -64,15 +64,15 @@ def load_json(path, default):
 
 
 def load_config():
-    raw = os.getenv("PIGEON_CONFIG")
+    raw = os.getenv("PERCH_CONFIG")
     if raw:
         try:
             return json.loads(raw)
         except json.JSONDecodeError as exc:
-            sys.exit(f"PIGEON_CONFIG is not valid JSON (line {exc.lineno}, col {exc.colno})")
+            sys.exit(f"PERCH_CONFIG is not valid JSON (line {exc.lineno}, col {exc.colno})")
     cfg = load_json(CONFIG_PATH, None)
     if cfg is None:
-        sys.exit("No config. Set the PIGEON_CONFIG secret, or create config.json from config.example.json.")
+        sys.exit("No config. Set the PERCH_CONFIG secret, or create config.json from config.example.json.")
     return cfg
 
 
@@ -118,18 +118,18 @@ def fetch(url, method="GET", json_body=None, params=None, headers=None):
 
 
 def load_relay():
-    """Helpers on other networks (notes 'relay', 'relay2', ... in the loft: {"url", "key", "headers"}),
+    """Helpers on other networks (notes 'relay', 'relay2', ... in the database: {"url", "key", "headers"}),
     tried in order when a site shuts its door."""
-    loft = Loft.open(os.getenv("PIGEON_DB_URL"))
-    if not loft:
+    db = Database.open(os.getenv("PERCH_DB_URL"))
+    if not db:
         return []
     try:
-        found = [loft.note(k) for k in ("relay", "relay2", "relay3", "relay4")]
+        found = [db.note(k) for k in ("relay", "relay2", "relay3", "relay4")]
         return [r for r in found if r and (r.get("url") or r.get("template"))]
     except Exception:
         return []
     finally:
-        loft.close()
+        db.close()
 
 
 SHUT = (403, 429, 503, 520, 521, 522, 523, 524, 525, 526)   # refused, rate-limited, or the shield in front failed
@@ -652,7 +652,7 @@ COMPANY_TYPES = {"lever", "workable", "smartrecruiters", "workday", "recruiterbo
 
 
 def due(name, src, now_min, step=30):
-    """Is this window due this run? `step` is how often flights happen ("flight_every_min", matching the
+    """Is this window due this run? `step` is how often runs happen ("run_every_min", matching the
     workflow's cron). Slower windows are staggered so they don't all go at once."""
     every = int(src.get("every_min", 60 if src["type"] in COMPANY_TYPES or src.get("company") else step))
     if every <= step:
@@ -735,7 +735,7 @@ def matches(item, cfg):
 
 # ---------- notifiers ----------
 
-# Which crumbs to open first: early-career data analyst / data engineer / AI engineer roles get ⭐⭐⭐.
+# Which jobs to open first: early-career data analyst / data engineer / AI engineer roles get ⭐⭐⭐.
 # Overridable with "rank": {"junior": [...], "focus": [...], "core": [...], "down": [...]} in the config.
 DEFAULT_RANK = {
     # early-career wording
@@ -751,7 +751,7 @@ DEFAULT_RANK = {
     "core": ["data analyst", "data analytics", "analytics", "data analysis", "business intelligence", "bi", "power bi",
              "tableau", "data scientist", "data science", "machine learning", "ai", "ml", "insights",
              "data + analyst", "data + scientist", "data + intern", "data + trainee", "data + associate"],
-    # wording on crumbs that are usually something else: other tracks, admin work, overseas postings
+    # wording on jobs that are usually something else: other tracks, admin work, overseas postings
     "down": ["sales", "marketing executive", "support", "helpdesk", "help desk", "data entry", "admin", "administrator",
              "administrative", "teacher", "lecturer", "instructor", "tutor", "trainer", "sap", "erp", "crm",
              "salesforce", "security", "network", "qa", "quality assurance", "business analyst", "uae", "dubai", "qatar",
@@ -828,11 +828,11 @@ def telegram_text(token, chat, text, markup=None):
     return ok_any
 
 
-SEND_LOG = []   # (recipient number, status, Telegram's reason) for this run; kept in the loft for diagnosis
+SEND_LOG = []   # (recipient number, status, Telegram's reason) for this run; kept in the database for diagnosis
 
 
 def roll_call(cfg):
-    """Tell the perch which windows the pigeon is watching (names come only from the secret config)."""
+    """Tell you which windows perch is watching (names come only from the secret config)."""
     token, chat = os.getenv("TELEGRAM_BOT_TOKEN"), os.getenv("TELEGRAM_CHAT_ID")
     if not (token and chat):
         sys.exit("roll call needs TELEGRAM_BOT_TOKEN and TELEGRAM_CHAT_ID")
@@ -842,9 +842,9 @@ def roll_call(cfg):
             continue
         is_company = src["type"] in COMPANY_TYPES or src.get("company")
         (companies if is_company else boards).append(html.escape(src.get("label", name)))
-    lines = ["🐦 <b>perch roll call</b>", f"Watching {len(boards) + len(companies)} places.", ""]
+    lines = ["🐟 <b>perch roll call</b>", f"Watching {len(boards) + len(companies)} places.", ""]
     if boards:
-        lines += ["<b>Job boards</b> (every flight)"] + [f"• {b}" for b in boards] + [""]
+        lines += ["<b>Job boards</b> (every run)"] + [f"• {b}" for b in boards] + [""]
     if companies:
         lines += [f"<b>Companies</b> ({len(companies)}, about hourly)"] + [f"• {c}" for c in sorted(companies, key=str.lower)]
     ok = telegram_text(token, chat, "\n".join(lines))
@@ -923,7 +923,7 @@ def update_health(cfg, labels, results, stats, send=True):
                       int(sources[n].get("warn_after") or (warn_after if (sources[n]["type"] in COMPANY_TYPES
                           or sources[n].get("company")) else cfg.get("board_warn_after", 2)))]
             day = datetime.strptime(yesterday, "%Y-%m-%d").strftime("%a %d %b")
-            lines = [f"🐦 <b>Daily check-in</b> ({day})",
+            lines = [f"🐟 <b>Daily check-in</b> ({day})",
                      f"🔁 {y['runs']} runs, {y['checks']} window checks",
                      f"🆕 {y['new']} new posts seen, {y['sent']} sent to you"]
             if y["errors"]:
@@ -948,24 +948,24 @@ def update_health(cfg, labels, results, stats, send=True):
     return len(msgs)
 
 
-# ---------- pecks: buttons under each coo ----------
-# Tapping a button is picked up on the next flight, stored
-# in the loft, and the message is edited to show what was picked. Button words come
+# ---------- taps: buttons under each alert ----------
+# Tapping a button is picked up on the next run, stored
+# in the database, and the message is edited to show what was picked. Button words come
 # from "buttons" in the config: {"done": "...", "pass": "..."}.
 
 VERDICTS = ("done", "pass")
 DEFAULT_BUTTONS = {"done": "✅ Done", "pass": "⏭ Pass"}
 
 
-def peck_buttons(fp, cfg):
+def tap_buttons(fp, cfg):
     words = {**DEFAULT_BUTTONS, **(cfg.get("buttons") or {})}
     return {"inline_keyboard": [[{"text": words[v], "callback_data": f"{v[0]}:{fp}"} for v in VERDICTS]]}
 
 
-def peck_status(fp, verdict, cfg, when):
+def tap_status(fp, verdict, cfg, when):
     words = {**DEFAULT_BUTTONS, **(cfg.get("buttons") or {})}
     rows = [[{"text": f"{words[verdict]} · {when}  (tap to undo)", "callback_data": f"u:{fp}"}]]
-    if verdict == "done":   # same as coo: how did it go?
+    if verdict == "done":   # same as the listener: how did it go?
         rows.append([{"text": w, "callback_data": f"s:{k}:{fp}"} for k, w in STATUS_WORDS.items()])
     return {"inline_keyboard": rows}
 
@@ -978,19 +978,19 @@ def tg(token, method, **body):
         return None
 
 
-def collect_pecks(cfg):
-    """Read button taps since the last flight, store them, and update the messages."""
+def collect_taps(cfg):
+    """Read button taps since the last run, store them, and update the messages."""
     token = os.getenv("TELEGRAM_BOT_TOKEN")
     if not token:
         return 0
-    loft = Loft.open(os.getenv("PIGEON_DB_URL"))
-    if not loft:  # leave the taps waiting at Telegram until the loft is back
+    db = Database.open(os.getenv("PERCH_DB_URL"))
+    if not db:  # leave the taps waiting at Telegram until the database is back
         return 0
     n = 0
     try:
-        if (loft.note("webhook") or {}).get("on"):
-            return 0  # coo answers taps the moment they happen
-        offset = loft.note("tg_offset") or 0
+        if (db.note("webhook") or {}).get("on"):
+            return 0  # the listener answers taps the moment they happen
+        offset = db.note("tg_offset") or 0
         res = tg(token, "getUpdates", offset=offset, timeout=0, allowed_updates=["callback_query"])
         updates = (res or {}).get("result", [])
         people = cfg.get("people") or {}
@@ -1006,14 +1006,14 @@ def collect_pecks(cfg):
             who = people.get(chat_id) or (q.get("from") or {}).get("first_name") or chat_id
             markup = None
             if kind == "u":
-                loft.unpeck(fp, who)
-                markup, note = peck_buttons(fp, cfg), "Undone"
-            elif kind == "s" and len(bits) == 3:   # how an application went (same codes as coo)
+                db.untap(fp, who)
+                markup, note = tap_buttons(fp, cfg), "Undone"
+            elif kind == "s" and len(bits) == 3:   # how an application went (same codes as the listener)
                 code = bits[1]
                 status = {"i": "interview", "o": "offer", "r": "rejected", "w": "waiting"}.get(code)
                 if not status:
                     continue
-                now_status = loft.set_status(fp, who, status)
+                now_status = db.set_status(fp, who, status)
                 note = ("Not in your applications" if now_status is None else
                         "OK. I'll ask again in a while." if status == "waiting" else
                         "Back to applied" if now_status == "applied" else f"Marked: {now_status}")
@@ -1022,26 +1022,26 @@ def collect_pecks(cfg):
                 if not verdict:
                     continue
                 at = datetime.now(timezone.utc)  # taps carry no time; this is within 5 min of it
-                if loft.peck(fp, who, verdict):
-                    markup = peck_status(fp, verdict, cfg, (at + LOCAL_TZ).strftime("%a %d %b, %I:%M %p"))
+                if db.tap(fp, who, verdict):
+                    markup = tap_status(fp, verdict, cfg, (at + LOCAL_TZ).strftime("%a %d %b, %I:%M %p"))
                     note = "Saved"
                 else:
-                    note = "Not found in the loft"
+                    note = "Not found in the database"
             if msg and markup:
                 tg(token, "editMessageReplyMarkup", chat_id=chat_id, message_id=msg["message_id"],
                    reply_markup=markup)
             tg(token, "answerCallbackQuery", callback_query_id=q["id"], text=note)  # may have expired: fine
             n += 1
         if updates:
-            loft.note("tg_offset", offset)
+            db.note("tg_offset", offset)
             # tell Telegram these are handled, so they aren't sent again
             tg(token, "getUpdates", offset=offset, timeout=0, allowed_updates=["callback_query"])
     except Exception as exc:
-        print(f"pecks: failed ({type(exc).__name__})", file=sys.stderr)
+        print(f"taps: failed ({type(exc).__name__})", file=sys.stderr)
     finally:
-        loft.close()
+        db.close()
     if n:
-        print(f"pecks: {n} tap(s) stored")
+        print(f"taps: {n} tap(s) stored")
     return n
 
 
@@ -1083,19 +1083,19 @@ def knock(cfg, name):
             out[f"relay{i}"] = f"{r.status_code} upstream={r.headers.get('X-Upstream-Status', '?')} {len(r.content)}b {head}"
         except requests.RequestException as exc:
             out[f"relay{i}"] = type(exc).__name__
-    loft = Loft.open(os.getenv("PIGEON_DB_URL"))
-    if loft:
-        loft.note(f"knock:{name}", out)
-        loft.close()
+    db = Database.open(os.getenv("PERCH_DB_URL"))
+    if db:
+        db.note(f"knock:{name}", out)
+        db.close()
     print(f"knock {name}: {len(out)} tries stored")
 
 
 def try_windows():
-    """Run the readers on candidate windows stored privately in the loft; store what they return."""
-    loft = Loft.open(os.getenv("PIGEON_DB_URL"))
-    if not loft:
-        sys.exit(f"needs the loft ({Loft.last_problem})")
-    cands = loft.note("candidates") or {}
+    """Run the readers on candidate windows stored privately in the database; store what they return."""
+    db = Database.open(os.getenv("PERCH_DB_URL"))
+    if not db:
+        sys.exit(f"needs the database ({Database.last_problem})")
+    cands = db.note("candidates") or {}
     relay = load_relay()
 
     def one(pair):
@@ -1111,13 +1111,13 @@ def try_windows():
 
     with ThreadPoolExecutor(8) as pool:
         out = dict(pool.map(one, cands.items()))
-    loft.note("candidates_result", {"at": datetime.now(timezone.utc).isoformat(), "results": out})
-    loft.close()
+    db.note("candidates_result", {"at": datetime.now(timezone.utc).isoformat(), "results": out})
+    db.close()
     print(f"tried {len(out)} windows")
 
 
 def health_check(cfg):
-    """Visit every enabled window once and report how each one is doing. Sends no coos, remembers nothing."""
+    """Visit every enabled window once and report how each one is doing. Sends no alerts, remembers nothing."""
     relay = load_relay()
     sources = [(n, s) for n, s in cfg.get("sources", {}).items() if s.get("enabled", True)]
 
@@ -1161,12 +1161,12 @@ def health_check(cfg):
              f"{len(ok)} working · {len(empty)} empty · {len(broken)} broken", ""]
     lines += broken + ([""] if broken else []) + ok + ([""] if empty else []) + empty
     notify("\n".join(lines))
-    loft = Loft.open(os.getenv("PIGEON_DB_URL"))
-    if loft:
-        loft.note("health_check", {"at": datetime.now(timezone.utc).isoformat(),
+    db = Database.open(os.getenv("PERCH_DB_URL"))
+    if db:
+        db.note("health_check", {"at": datetime.now(timezone.utc).isoformat(),
                                    "rows": [{"window": n, "items": None if f is None else len(f), "error": er,
                                              "relay": v, "secs": round(t, 1)} for n, _, f, er, v, t in rows]})
-        loft.close()
+        db.close()
     print(f"health check: {len(ok)} ok, {len(empty)} empty, {len(broken)} broken")
 
 
@@ -1178,19 +1178,19 @@ def scheduled_health_check(cfg):
     if not due:
         return
     slot = f"{now:%Y-%m-%d}T{due[-1]:02d}"
-    loft = Loft.open(os.getenv("PIGEON_DB_URL"))
-    if not loft:
+    db = Database.open(os.getenv("PERCH_DB_URL"))
+    if not db:
         return
     try:
-        if loft.note("health_report_slot") == slot:
+        if db.note("health_report_slot") == slot:
             return
-        loft.note("health_report_slot", slot)   # claim the slot first, so a failure can't repeat it every run
+        db.note("health_report_slot", slot)   # claim the slot first, so a failure can't repeat it every run
     finally:
-        loft.close()
+        db.close()
     health_check(cfg)
 
 
-# ---------- coo: Telegram talks to an always-on function instead of waiting for flights ----------
+# ---------- listener: Telegram talks to an always-on function instead of waiting for runs ----------
 
 def webhook_secret():
     import secrets
@@ -1199,28 +1199,28 @@ def webhook_secret():
 
 def set_webhook(cfg, on):
     token = os.getenv("TELEGRAM_BOT_TOKEN")
-    loft = Loft.open(os.getenv("PIGEON_DB_URL"))
-    if not (token and loft):
-        sys.exit("needs the Telegram token and the loft")
+    db = Database.open(os.getenv("PERCH_DB_URL"))
+    if not (token and db):
+        sys.exit("needs the Telegram token and the database")
     try:
-        loft.note("people", cfg.get("people") or {})
-        loft.note("buttons", {**DEFAULT_BUTTONS, **(cfg.get("buttons") or {})})
+        db.note("people", cfg.get("people") or {})
+        db.note("buttons", {**DEFAULT_BUTTONS, **(cfg.get("buttons") or {})})
         check = {}
         if on:
-            url = (loft.note("coo") or {}).get("url")
+            url = (db.note("listener") or {}).get("url")
             if not url:
-                sys.exit("no coo url in the loft")
+                sys.exit("no listener url in the database")
             secret = webhook_secret()
-            loft.note("webhook", {"on": False, "secret": secret, "at": datetime.now(timezone.utc).isoformat()})
-            try:  # can coo answer Telegram? (its own copy of the bot token must work)
+            db.note("webhook", {"on": False, "secret": secret, "at": datetime.now(timezone.utc).isoformat()})
+            try:  # can the listener answer Telegram? (its own copy of the bot token must work)
                 check = requests.get(url, params={"check": secret}, timeout=30).json()
             except Exception as exc:
                 check = {"error": type(exc).__name__}
             if not check.get("token_ok"):
-                loft.note("webhook_info", {"ok": False, "check": check})
+                db.note("webhook_info", {"ok": False, "check": check})
                 tg(token, "deleteWebhook", drop_pending_updates=False)  # fall back to polling
-                loft.note("webhook", {"on": False, "secret": secret, "at": datetime.now(timezone.utc).isoformat()})
-                print(f"webhook not switched: coo can't use its bot token ({check})")
+                db.note("webhook", {"on": False, "secret": secret, "at": datetime.now(timezone.utc).isoformat()})
+                print(f"webhook not switched: the listener can't use its bot token ({check})")
                 return
             res = tg(token, "setWebhook", url=url, secret_token=secret,
                      allowed_updates=["callback_query", "message"], drop_pending_updates=False)
@@ -1228,20 +1228,20 @@ def set_webhook(cfg, on):
             res = tg(token, "deleteWebhook", drop_pending_updates=False)
         ok = bool(res and res.get("ok"))
         if ok:
-            prev = loft.note("webhook") or {}
-            loft.note("webhook", {**prev, "on": on, "at": datetime.now(timezone.utc).isoformat()})
+            prev = db.note("webhook") or {}
+            db.note("webhook", {**prev, "on": on, "at": datetime.now(timezone.utc).isoformat()})
         time.sleep(3)
         info = tg(token, "getWebhookInfo") or {}
         r = info.get("result", {})
-        loft.note("webhook_info", {"ok": ok, "check": check, "pending": r.get("pending_update_count"),
+        db.note("webhook_info", {"ok": ok, "check": check, "pending": r.get("pending_update_count"),
                                    "last_error": r.get("last_error_message"), "url_set": bool(r.get("url"))})
         print(f"webhook {'on' if on else 'off'}: ok={ok} pending={r.get('pending_update_count')} "
               f"last_error={'yes' if r.get('last_error_message') else 'no'}")
     finally:
-        loft.close()
+        db.close()
 
 
-# ---------- the oracle: summaries of applied jobs, and a second opinion on unsure crumbs ----------
+# ---------- the oracle: summaries of applied jobs, and a second opinion on unsure jobs ----------
 
 def page_text(raw):
     text = raw.decode("utf-8", "replace") if isinstance(raw, bytes) else raw
@@ -1268,15 +1268,15 @@ def summarise_applications(cfg):
     """For jobs someone tapped Applied on: read the ad and keep a short summary for interview day."""
     if not os.getenv("GEMINI_API_KEY"):
         return 0
-    loft = Loft.open(os.getenv("PIGEON_DB_URL"))
-    if not loft:
+    db = Database.open(os.getenv("PERCH_DB_URL"))
+    if not db:
         return 0
     relays = load_relay()
     chats = {name: chat for chat, name in (cfg.get("people") or {}).items()}
     token = os.getenv("TELEGRAM_BOT_TOKEN")
     done = 0
     try:
-        for app in loft.pending_applications(limit=3):
+        for app in db.pending_applications(limit=3):
             raw, text, images = b"", "", []
             try:
                 raw = fetch_or_relay(app["link"], relays)
@@ -1294,7 +1294,7 @@ def summarise_applications(cfg):
             except Exception as exc:
                 print(f"summary: ad unavailable ({type(exc).__name__})", file=sys.stderr)
             if not text and not images:
-                state = loft.retry_later(app["id"])
+                state = db.retry_later(app["id"])
                 continue
             prompt = (
                 "Below is a job advertisement" + (" (its text, and an image of the ad)" if images else "") + ".\n"
@@ -1309,11 +1309,11 @@ def summarise_applications(cfg):
                 f"AD TEXT:\n{text or '(no text; read the image)'}")
             res = oracle.ask(prompt, SUMMARY_SCHEMA, images=images, timeout=40)
             if not res or not (res.get("role") or "").strip():
-                state = loft.retry_later(app["id"])
+                state = db.retry_later(app["id"])
                 if state == "failed":
-                    loft.save_summary(app["id"], "failed", raw_text=text or None)
+                    db.save_summary(app["id"], "failed", raw_text=text or None)
                 continue
-            loft.save_summary(app["id"], "done", raw_text=text or None,
+            db.save_summary(app["id"], "done", raw_text=text or None,
                               company=(res.get("company") or "").strip()[:1500],
                               role=(res.get("role") or "").strip()[:3000],
                               skills=[str(x)[:60] for x in (res.get("skills") or [])][:8],
@@ -1325,7 +1325,7 @@ def summarise_applications(cfg):
                 telegram_text(token, chat, f"📝 Saved a summary of <b>{e(app['title'])}</b> at {e(app['org'] or '—')}."
                                            f"\nSend /job {e((app['org'] or app['title']).split()[0])} to read it.")
     finally:
-        loft.close()
+        db.close()
     if done:
         print(f"summaries: {done} saved")
     return done
@@ -1365,15 +1365,15 @@ def unsure(item, cfg):
 
 
 def second_opinion(items, cfg, labels):
-    """Ask the oracle about crumbs the keywords weren't sure of. Returns {fp: (fit, stars, reason)}."""
+    """Ask the oracle about jobs the keywords weren't sure of. Returns {fp: (fit, stars, reason)}."""
     if not items or not os.getenv("GEMINI_API_KEY"):
         return {}
     items = items[:int(cfg.get("oracle_max", 30))]
     examples = ""
-    loft = Loft.open(os.getenv("PIGEON_DB_URL"))
-    if loft:
+    db = Database.open(os.getenv("PERCH_DB_URL"))
+    if db:
         try:
-            past = loft.recent_choices(12)
+            past = db.recent_choices(12)
             took = [f"- {t} ({o})" for v, t, o in past if v == "done"]
             left = [f"- {t} ({o})" for v, t, o in past if v == "pass"]
             if took:
@@ -1383,7 +1383,7 @@ def second_opinion(items, cfg, labels):
         except Exception:
             pass
         finally:
-            loft.close()
+            db.close()
     listing = "\n".join(
         f"{i}. {x['title']} | {x['org'] or '?'} | {x['place'] or '?'} | via {labels.get(x['source'], x['source'])}"
         + (f" | {x['body'][:300]}" if x.get("body") else "") for i, x in enumerate(items))
@@ -1407,24 +1407,24 @@ STATUS_WORDS = {"i": "🎤 Interview", "o": "🎉 Offer", "r": "❌ Rejected"}
 
 
 def follow_ups(cfg):
-    """Once an evening: ask how older applications went, and point out sent crumbs that close tomorrow."""
+    """Once an evening: ask how older applications went, and point out sent jobs that close tomorrow."""
     now = local_now()
     if now.hour < int(cfg.get("follow_up_hour", 18)):
         return
     token = os.getenv("TELEGRAM_BOT_TOKEN")
-    loft = Loft.open(os.getenv("PIGEON_DB_URL"))
-    if not (token and loft):
+    db = Database.open(os.getenv("PERCH_DB_URL"))
+    if not (token and db):
         return
     e = html.escape
     try:
         slot = f"{now:%Y-%m-%d}"
-        if loft.note("follow_up_slot") == slot:
+        if db.note("follow_up_slot") == slot:
             return
-        loft.note("follow_up_slot", slot)   # claim first, so a failure can't repeat it every run
+        db.note("follow_up_slot", slot)   # claim first, so a failure can't repeat it every run
         chats = {name: chat for chat, name in (cfg.get("people") or {}).items()}
 
         asked = []
-        for app in loft.quiet_applications(int(cfg.get("nudge_after_days", 10)), per_person=int(cfg.get("nudges_per_day", 3))):
+        for app in db.quiet_applications(int(cfg.get("nudge_after_days", 10)), per_person=int(cfg.get("nudges_per_day", 3))):
             chat = chats.get(app["who"])
             if not chat:
                 continue
@@ -1434,10 +1434,10 @@ def follow_ups(cfg):
             if telegram_text(token, chat, f"📮 You applied to <b>{e(app['title'])}</b> at {e(app['org'] or '—')} "
                                           f"{days} days ago.\nAny news?", {"inline_keyboard": keys}):
                 asked.append(app["id"])
-        loft.nudged(asked)
+        db.nudged(asked)
 
         closing = {}
-        for row in loft.closing_on((now + timedelta(days=1)).date()):
+        for row in db.closing_on((now + timedelta(days=1)).date()):
             closing.setdefault(row["who"], []).append(row)
         for who, rows in closing.items():
             chat = chats.get(who)
@@ -1451,24 +1451,24 @@ def follow_ups(cfg):
     except Exception as exc:
         print(f"follow-ups: failed ({type(exc).__name__})", file=sys.stderr)
     finally:
-        loft.close()
+        db.close()
 
 
-def practice_coo(cfg):
-    """One harmless sample coo, stored in the loft so its buttons can be tried."""
+def practice_alert(cfg):
+    """One harmless sample alert, stored in the database so its buttons can be tried."""
     stamp = datetime.now(timezone.utc)
-    item = {"id": f"practice:{stamp.isoformat()}", "source": "practice", "title": "Practice coo (tap a button)",
-            "org": "perch", "place": "Rooftop", "kind": "", "closing": "", "link": "https://github.com",
+    item = {"id": f"practice:{stamp.isoformat()}", "source": "practice", "title": "Practice alert (tap a button)",
+            "org": "perch", "place": "Colombo", "kind": "", "closing": "", "link": "https://github.com",
             "published": stamp, "body": "", "stars": 3}
     item["_fp"] = fingerprint(item["id"])
-    item.update(_liked=True, _stars=3, _tags=[], _cooed=stamp)
-    loft = Loft.open(os.getenv("PIGEON_DB_URL"))
-    if not loft:
-        sys.exit(f"practice coo needs the loft ({Loft.last_problem})")
-    loft.record({"practice": ("Practice", "practice")}, {}, [item], {})
-    loft.close()
+    item.update(_liked=True, _stars=3, _tags=[], _sent=stamp)
+    db = Database.open(os.getenv("PERCH_DB_URL"))
+    if not db:
+        sys.exit(f"practice alert needs the database ({Database.last_problem})")
+    db.record({"practice": ("Practice", "practice")}, {}, [item], {})
+    db.close()
     ok = send_telegram(item, [], "Practice", cfg)
-    print(f"practice coo sent={ok}")
+    print(f"practice alert sent={ok}")
 
 
 def send_telegram(item, tags, label, cfg=None):
@@ -1479,7 +1479,7 @@ def send_telegram(item, tags, label, cfg=None):
     esc = {k: e(v) if isinstance(v, str) else v for k, v in item.items()}
     lines = message_lines(esc, [e(t) for t in tags], e(label), lambda s: f"<b>{s}</b>")
     lines.append(f'🔗 <a href="{e(item["link"])}">Open</a>')
-    markup = peck_buttons(item["_fp"], cfg or {}) if os.getenv("PIGEON_DB_URL") and item.get("_fp") else None
+    markup = tap_buttons(item["_fp"], cfg or {}) if os.getenv("PERCH_DB_URL") and item.get("_fp") else None
     return telegram_text(token, chat, "\n".join(lines), markup)
 
 
@@ -1529,13 +1529,13 @@ def main():
     ap.add_argument("--file", action="append", default=[], metavar="NAME=PATH")
     ap.add_argument("--all", action="store_true", help="check every source now, ignoring intervals")
     ap.add_argument("--roll-call", action="store_true", help="send the list of watched places to Telegram and stop")
-    ap.add_argument("--test-coo", action="store_true", help="send one practice coo with buttons and stop")
+    ap.add_argument("--test-alert", action="store_true", help="send one practice alert with buttons and stop")
     ap.add_argument("--try-windows", action="store_true",
-                    help="test candidate windows kept in the loft (note 'candidates'); results go back to the loft")
+                    help="test candidate windows kept in the database (note 'candidates'); results go back to the database")
     ap.add_argument("--webhook", choices=["on", "off"], help="switch instant Telegram buttons on or off")
     ap.add_argument("--health-check", action="store_true",
                     help="visit every window now, send a health report to Telegram, change nothing else")
-    ap.add_argument("--knock", metavar="NAME", help="try a window with different greetings; store status codes in the loft")
+    ap.add_argument("--knock", metavar="NAME", help="try a window with different greetings; store status codes in the database")
     args = ap.parse_args()
     files = dict(f.split("=", 1) for f in args.file)
     verbose = args.verbose or args.dry_run
@@ -1544,8 +1544,8 @@ def main():
     if args.roll_call:
         roll_call(cfg)
         return
-    if args.test_coo:
-        practice_coo(cfg)
+    if args.test_alert:
+        practice_alert(cfg)
         return
     if args.knock:
         knock(cfg, args.knock)
@@ -1560,7 +1560,7 @@ def main():
         try_windows()
         return
     if not (args.dry_run or args.seed):
-        collect_pecks(cfg)
+        collect_taps(cfg)
     start, end = (int(h) for h in cfg.get("quiet_hours", [1, 6]))
     if start != end and not (args.all or files) and start <= local_now().hour < end:
         print("quiet hours: resting")
@@ -1571,7 +1571,7 @@ def main():
         if not src.get("enabled", True):
             continue
         labels[name] = src.get("label", name)
-        if args.all or name in files or due(name, src, now_min, int(cfg.get("flight_every_min", 30))):
+        if args.all or name in files or due(name, src, now_min, int(cfg.get("run_every_min", 30))):
             jobs.append((i, name, src))
 
     relay = load_relay()
@@ -1611,13 +1611,13 @@ def main():
     windows = {n: (labels[n], s["type"]) for n, s in cfg.get("sources", {}).items() if n in labels}
 
     def remember(stored_items):
-        loft = Loft.open(os.getenv("PIGEON_DB_URL"))
-        if loft:
-            loft.record(windows, results, stored_items, stats)
-            loft.close()
+        db = Database.open(os.getenv("PERCH_DB_URL"))
+        if db:
+            db.record(windows, results, stored_items, stats)
+            db.close()
         # leave a one-word note in health.json so problems are visible without logs
         h = load_json(HEALTH_PATH, {})
-        h["loft"] = Loft.last_problem or "ok"
+        h["db"] = Database.last_problem or "ok"
         HEALTH_PATH.write_text(json.dumps(h, indent=1, sort_keys=True) + "\n", encoding="utf-8")
 
     if jobs and not ok_sources:
@@ -1658,22 +1658,22 @@ def main():
     sent, matched, fresh_posts, repeats = 0, 0, 0, 0
     maybes = []
     told = None   # same-post key -> (windows it came from, when first sent); fetched only if something matches
-    loft_told = False   # True when the loft supplied the recently sent posts
+    db_told = False   # True when the database supplied the recently sent posts
 
     def already_told(item):
         """True when this very post already went out from another window (two boards carry the same advert,
         or one site lists it under several categories). A re-post in the same window still goes out, marked
-        as seen before (that part needs the loft)."""
-        nonlocal told, loft_told
+        as seen before (that part needs the database)."""
+        nonlocal told, db_told
         days = int(cfg.get("repeat_days", 21))
         if told is None:
             told = {}
-            lf = Loft.open(os.getenv("PIGEON_DB_URL")) if days else None
+            lf = Database.open(os.getenv("PERCH_DB_URL")) if days else None
             if lf:
                 try:
-                    for t, o, w, at in sorted(lf.recently_cooed(days), key=lambda r: r[3]):
+                    for t, o, w, at in sorted(lf.recently_sent(days), key=lambda r: r[3]):
                         told.setdefault(same_post_key(t, o), (set(), at))[0].add(w)
-                    loft_told = True
+                    db_told = True
                 except Exception as exc:
                     print(f"repeats: not checked ({type(exc).__name__})", file=sys.stderr)
                 finally:
@@ -1684,8 +1684,8 @@ def main():
             return False
         before = told.get(key)
         if before is None:
-            # without the loft, seen.json keeps a fingerprint of every post sent (see post_sent below)
-            if not loft_told and fingerprint(f"post:{key}") in seen_set:
+            # without the database, seen.json keeps a fingerprint of every post sent (see post_sent below)
+            if not db_told and fingerprint(f"post:{key}") in seen_set:
                 told[key] = ({""}, None)
                 return True
             told[key] = ({item["source"]}, datetime.now(timezone.utc))
@@ -1732,7 +1732,7 @@ def main():
             new_fps.append(fp)
             post_sent(item)
             sent += 1
-            item["_cooed"] = datetime.now(timezone.utc)
+            item["_sent"] = datetime.now(timezone.utc)
             time.sleep(1)
         # if every channel failed, leave it unseen so the next run retries
 
@@ -1755,7 +1755,7 @@ def main():
         if any([send_telegram(item, [], label, cfg), send_discord(item, [], label), send_whatsapp(item, [], label)]):
             post_sent(item)
             sent += 1
-            item["_cooed"] = datetime.now(timezone.utc)
+            item["_sent"] = datetime.now(timezone.utc)
             time.sleep(1)
     if repeats:
         print(f"repeats: {repeats} kept quiet")
@@ -1766,7 +1766,7 @@ def main():
         print(f"[dry run] {len(items)} items, {matched} would be sent.")
         return
     if SEND_LOG:
-        lf = Loft.open(os.getenv("PIGEON_DB_URL"))
+        lf = Database.open(os.getenv("PERCH_DB_URL"))
         if lf:
             try:
                 lf.note("send_log", {"at": datetime.now(timezone.utc).isoformat(),
@@ -1782,14 +1782,14 @@ def main():
         print(f"{notes} health note(s)")
     remember(items)
     if opinions:
-        loft = Loft.open(os.getenv("PIGEON_DB_URL"))
-        if loft:
+        db = Database.open(os.getenv("PERCH_DB_URL"))
+        if db:
             try:
-                loft.save_opinions([(fp, f, st, rs) for fp, (f, st, rs) in opinions.items()])
+                db.save_opinions([(fp, f, st, rs) for fp, (f, st, rs) in opinions.items()])
             except Exception as exc:
                 print(f"oracle: opinions not saved ({type(exc).__name__})", file=sys.stderr)
             finally:
-                loft.close()
+                db.close()
     if not args.seed:
         scheduled_health_check(cfg)
         summarise_applications(cfg)
