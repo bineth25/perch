@@ -936,9 +936,9 @@ def link_ok(url):
 
 
 def is_board(src):
-    """Job sites (many employers, checked often) as opposed to one company's careers page."""
-    return (src["type"] in BOARD_TYPES or int(src.get("every_min") or 60) < 60
-            or bool(src.get("board") and src.get("remote")))
+    """Job sites (many employers) as opposed to one company's careers page. A source split into sections
+    ("ITPro.lk · AI & data") is a job site too."""
+    return src["type"] in BOARD_TYPES or bool(src.get("board")) or " · " in src.get("label", "")
 
 
 def telegram_text(token, chat, text, markup=None):
