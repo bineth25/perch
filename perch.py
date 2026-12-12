@@ -811,6 +811,124 @@ def message_lines(item, tags, label, bold):
     return lines
 
 
+# ---------- how messages look in Telegram ----------
+
+FIT_WORDS = {3: "Top match", 2: "Good match", 1: "Worth a look"}
+BOARD_TYPES = {"rss", "table", "xpressjobs", "himalayas", "jobicy", "remoteok", "remotive"}
+# capitals that titles taken from a page address ("ai-engineer-at-x") have lost
+SLUG_CAPS = {w.lower(): w for w in ("AI", "ML", "LLM", "LLMs", "BI", "AWS", "GCP", "SQL", "ETL", "ELT", "NLP", "QA",
+                                    "UI", "UX", "API", "APIs", "RAG", "MLOps", "DevOps", "IoT", "ERP", "SAP", "CRM",
+                                    "BPO", "KPO", "IT", "HR", "SEO", "BFSI", "PHP", "iOS", "GenAI", "PLC")}
+SMALL_WORDS = {"of", "and", "for", "in", "the", "to", "with", "on", "or"}
+MAX_TAGS = 6
+
+
+def tidy_slug_title(text):
+    words = text.split()
+    return " ".join(SLUG_CAPS.get(w.lower()) or (w.lower() if i and w.lower() in SMALL_WORDS else w)
+                    for i, w in enumerate(words))
+
+
+def shown_title_org(item, src, label):
+    """Title and company as a person should read them. Boards that only give a page address
+    (ITPro.lk: 'Data Scientist At Tecciance') are split into title and company."""
+    title, org = (item.get("title") or "").strip(), (item.get("org") or "").strip()
+    if src.get("title_from") == "slug":
+        if (not org or org == label) and " At " in title:
+            title, org = title.rsplit(" At ", 1)
+        title = tidy_slug_title(title)
+        if org and org != label:
+            org = tidy_slug_title(org)
+    return title, ("" if org == label else org)
+
+
+def hashtag(word):
+    """'power bi' -> '#power_bi', so tapping it in Telegram lists every alert with that skill."""
+    tag = re.sub(r"[^0-9a-z]+", "_", (word or "").lower()).strip("_")
+    return f"#{tag}" if tag and not tag.isdigit() else ""
+
+
+def plural(n, word):
+    return f"{n:,} {word}{'' if n == 1 else 's'}"
+
+
+def posted_ago(when):
+    if not when:
+        return ""
+    if when.tzinfo is None:
+        when = when.replace(tzinfo=timezone.utc)
+    if (when.hour, when.minute, when.second) == (0, 0, 0):   # the site only gave a date
+        days = (local_now().date() - (when + LOCAL_TZ).date()).days
+        return "" if days < 0 else "posted today" if days == 0 else "posted yesterday" if days == 1 \
+            else f"posted {days} days ago"
+    mins = int((datetime.now(timezone.utc) - when).total_seconds() // 60)
+    if mins < 0:
+        return ""
+    if mins < 2:
+        return "posted just now"
+    if mins < 60:
+        return f"posted {mins} min ago"
+    if mins < 48 * 60:
+        return f"posted {mins // 60} h ago"
+    return f"posted {mins // 1440} days ago"
+
+
+def closing_line(item):
+    """'🔥 Closes tomorrow (Sun 13 Dec)' / '⏳ Closes Mon 21 Dec · in 9 days', or None. Returns HTML."""
+    day = item.get("_closes") or closes_on(item.get("closing"))
+    if not day:
+        return f"⏳ Closes {html.escape(item['closing'])}" if item.get("closing") else None
+    left = (day - local_now().date()).days
+    when = day.strftime("%a %d %b")
+    if left < 0:
+        return None
+    if left == 0:
+        return f"🔥 Closes <b>today</b> ({when})"
+    if left == 1:
+        return f"🔥 Closes <b>tomorrow</b> ({when})"
+    return f"{'🔥' if left <= 3 else '⏳'} Closes {when} · in {left} days"
+
+
+def telegram_card(item, tags, label, cfg, intro=None):
+    """One job alert as Telegram HTML."""
+    e = html.escape
+    src = (cfg or {}).get("sources", {}).get(item.get("source"), {})
+    st = max(1, min(3, int(item.get("stars") or 1)))
+    title, org = shown_title_org(item, src, label)
+    lines = [f"<i>{e(intro)}</i>", ""] if intro else []
+    lines += [f"{'⭐' * st} <b>{FIT_WORDS[st]}</b>  ·  {'🌍 Remote' if src.get('remote') else '🇱🇰 Sri Lanka'}",
+              f"<b>{e(title)}</b>"]
+    facts = [f"🏢 {e(org)}"] if org else []
+    where = [x for x in (item.get("place"), item.get("kind")) if x]
+    if where:
+        facts.append("📍 " + " · ".join(e(x) for x in where))
+    closing = closing_line(item)
+    if closing:
+        facts.append(closing)
+    if facts:
+        lines.append("<blockquote>" + "\n".join(facts) + "</blockquote>")
+    tag_words = list(dict.fromkeys(t for t in (hashtag(x) for x in tags) if t))[:MAX_TAGS]
+    if tag_words:
+        lines.append("🧰 " + " ".join(tag_words))
+    if item.get("_reason"):
+        lines.append(("❓ <i>Not sure: " if item.get("_fit") == "maybe" else "💡 <i>") + e(item["_reason"]) + "</i>")
+    if item.get("_again"):
+        lines.append(f"🔁 Posted again · first sent {(item['_again'] + LOCAL_TZ):%d %b}")
+    lines.append("<i>" + " · ".join(x for x in (f"via {e(label)}", posted_ago(item.get("published"))) if x) + "</i>")
+    return "\n".join(lines)
+
+
+def link_ok(url):
+    p = urlparse(url or "")
+    return p.scheme in ("http", "https") and bool(p.netloc) and not re.search(r"\s", url) and len(url) <= 1000
+
+
+def is_board(src):
+    """Job sites (many employers, checked often) as opposed to one company's careers page."""
+    return (src["type"] in BOARD_TYPES or int(src.get("every_min") or 60) < 60
+            or bool(src.get("board") and src.get("remote")))
+
+
 def telegram_text(token, chat, text, markup=None):
     """Send HTML text to every chat id in TELEGRAM_CHAT_ID ("111,222"). True if any got it."""
     ok_any = False
@@ -836,19 +954,38 @@ def roll_call(cfg):
     token, chat = os.getenv("TELEGRAM_BOT_TOKEN"), os.getenv("TELEGRAM_CHAT_ID")
     if not (token and chat):
         sys.exit("roll call needs TELEGRAM_BOT_TOKEN and TELEGRAM_CHAT_ID")
-    boards, companies = [], []
+    e = html.escape
+    groups = {k: {} for k in ("lk_board", "remote_board", "lk_company", "remote_company")}
+    counts = dict.fromkeys(groups, 0)
+    paused = []
     for name, src in cfg.get("sources", {}).items():
+        label = src.get("label", name)
         if not src.get("enabled", True):
+            paused.append(label)
             continue
-        is_company = src["type"] in COMPANY_TYPES or src.get("company")
-        (companies if is_company else boards).append(html.escape(src.get("label", name)))
-    lines = ["🐟 <b>perch roll call</b>", f"Watching {len(boards) + len(companies)} places.", ""]
-    if boards:
-        lines += ["<b>Job boards</b> (every run)"] + [f"• {b}" for b in boards] + [""]
-    if companies:
-        lines += [f"<b>Companies</b> ({len(companies)}, about hourly)"] + [f"• {c}" for c in sorted(companies, key=str.lower)]
+        key = ("remote_" if src.get("remote") else "lk_") + ("board" if is_board(src) else "company")
+        site, _, section = label.partition(" · ")
+        site = re.sub(r"\s*\((colombo|remote|sri lanka)\)\s*$", "", site, flags=re.I)
+        groups[key].setdefault(site, []).append(section)
+        counts[key] += 1
+    total = sum(counts.values())
+    start, end = (int(h) for h in cfg.get("quiet_hours", [1, 6]))
+    when = "day and night" if start == end else f"resting {start}–{end} o'clock"
+    lines = ["🐟 <b>perch is on watch</b>",
+             f"Checking <b>{total} places</b> every {int(cfg.get('run_every_min', 30))} minutes, {when}."]
+    titles = {"lk_board": "🇱🇰 <b>Sri Lanka job sites</b>", "remote_board": "🌍 <b>Remote job sites</b>",
+              "lk_company": "🏢 <b>Companies in Sri Lanka</b>", "remote_company": "🌐 <b>Remote-first companies</b>"}
+    for key, title in titles.items():
+        if not groups[key]:
+            continue
+        sites = groups[key].items() if key.endswith("board") else sorted(groups[key].items(), key=lambda s: s[0].lower())
+        rows = [f"<b>{e(site)}</b> — " + " · ".join(e(s) for s in sections) if any(sections) else e(site)
+                for site, sections in sites]
+        lines += ["", f"{title} · {counts[key]}", "<blockquote expandable>" + "\n".join(rows) + "</blockquote>"]
+    if paused:
+        lines += ["", "⏸ <i>Paused: " + ", ".join(e(p) for p in paused) + "</i>"]
     ok = telegram_text(token, chat, "\n".join(lines))
-    print(f"roll call: {len(boards)} boards, {len(companies)} companies, sent={ok}")
+    print(f"roll call: {total} places, sent={ok}")
 
 
 # ---------- health: warn when a window breaks, daily check-in ----------
@@ -888,13 +1025,15 @@ def update_health(cfg, labels, results, stats, send=True):
             st.setdefault("since", stamp)
             st["why"] = err
             if st["f"] == limit:
-                msgs.append(f"⚠️ <b>{label}</b> has failed {limit} checks in a row ({e(err)}), "
-                            f"since {st['since']}.\nNo alerts will come from it until it recovers. "
-                            f"The site may be down or may have changed its layout.")
+                msgs.append(f"⚠️ <b>{label} isn't working</b>\n"
+                            f"{limit} checks in a row failed, since {st['since']}.\n"
+                            f"<i>Reason: {e(err)}</i>\n\n"
+                            f"No jobs will come from it until it recovers. The site may be down or may have "
+                            f"changed its layout. You'll get a ✅ when it's back.")
                 st["w"] = 1
             continue
         if st.get("w"):
-            msgs.append(f"✅ <b>{label}</b> is working again (after {st['f']} failed checks).")
+            msgs.append(f"✅ <b>{label} is back</b>\nWorking again after {plural(st['f'], 'failed check')}.")
         for k in ("f", "since", "why", "w"):
             st.pop(k, None)
         if n:
@@ -903,8 +1042,8 @@ def update_health(cfg, labels, results, stats, send=True):
         elif is_company and st.get("ok") and not st.get("sw"):
             quiet = (datetime.strptime(today, "%Y-%m-%d") - datetime.strptime(st["ok"], "%Y-%m-%d")).days
             if quiet >= stale_days:
-                msgs.append(f"🤔 <b>{label}</b> has shown no listings for {quiet} days. "
-                            f"They may just not be hiring, or the page may have changed.")
+                msgs.append(f"🤔 <b>{label}</b> has had no openings for {quiet} days.\n"
+                            f"<i>They may just not be hiring right now, or the page may have changed.</i>")
                 st["sw"] = 1
 
     d = days.setdefault(today, {"runs": 0, "checks": 0, "errors": 0, "new": 0, "sent": 0})
@@ -923,13 +1062,15 @@ def update_health(cfg, labels, results, stats, send=True):
                       int(sources[n].get("warn_after") or (warn_after if (sources[n]["type"] in COMPANY_TYPES
                           or sources[n].get("company")) else cfg.get("board_warn_after", 2)))]
             day = datetime.strptime(yesterday, "%Y-%m-%d").strftime("%a %d %b")
-            lines = [f"🐟 <b>Daily check-in</b> ({day})",
-                     f"🔁 {y['runs']} runs, {y['checks']} window checks",
-                     f"🆕 {y['new']} new posts seen, {y['sent']} sent to you"]
+            lines = ["☀️ <b>Good morning!</b>", f"Here's how yesterday went ({day}):", "",
+                     f"📬 <b>{plural(y['sent'], 'job')}</b> sent to you" if y["sent"]
+                     else "📭 No new matching jobs yesterday",
+                     f"👀 {plural(y['new'], 'new post')} checked",
+                     f"🔁 {plural(y['runs'], 'run')} · {plural(y['checks'], 'site check')}"]
             if y["errors"]:
-                lines.append(f"🧱 {y['errors']} failed checks")
-            lines.append(f"⚠️ Not working now: {', '.join(e(b) for b in broken)}" if broken
-                         else f"✅ All {len(names)} windows healthy")
+                lines.append(f"🧱 {plural(y['errors'], 'failed check')} <i>(one-off hiccups are normal)</i>")
+            lines.append(f"⚠️ Not working right now: {', '.join(e(b) for b in broken)}" if broken
+                         else f"✅ All {len(names)} sources working")
             msgs.append("\n".join(lines))
         h["reported"] = yesterday
     for k in sorted(days)[:-3]:
@@ -1149,17 +1290,23 @@ def health_check(cfg):
         extra = f" (via relay {via})" if via else ""
         is_company = src["type"] in COMPANY_TYPES or src.get("company")
         if err:
-            broken.append(f"❌ {label}: {e(err)}{extra}")
+            broken.append(f"❌ <b>{label}</b>: {e(err)}{extra}")
         elif not found and not is_company:
-            broken.append(f"❌ {label}: page loaded but 0 posts (layout may have changed){extra}")
+            broken.append(f"❌ <b>{label}</b>: page loaded but 0 posts (layout may have changed){extra}")
         elif not found:
-            empty.append(f"➖ {label}: no posts right now{extra}")
+            empty.append(f"➖ {label}{extra}")
         else:
-            ok.append(f"✅ {label}: {len(found)} posts, {secs:.1f}s{extra}")
+            ok.append(f"✅ {label} · {plural(len(found), 'post')} · {secs:.1f}s{extra}")
     when = local_now().strftime("%a %d %b, %I:%M %p")
-    lines = [f"🩺 <b>Health check</b> ({when})",
-             f"{len(ok)} working · {len(empty)} empty · {len(broken)} broken", ""]
-    lines += broken + ([""] if broken else []) + ok + ([""] if empty else []) + empty
+    lines = [f"🩺 <b>Health check</b> · {when}",
+             f"✅ {len(ok)} working   ➖ {len(empty)} empty   ❌ {len(broken)} broken"]
+    if broken:
+        lines += ["", "<b>Not working</b>"] + broken
+    if empty:
+        lines += ["", "<b>No openings right now</b> <i>(normal for companies)</i>",
+                  "<blockquote expandable>" + "\n".join(empty) + "</blockquote>"]
+    if ok:
+        lines += ["", "<b>Working</b>", "<blockquote expandable>" + "\n".join(ok) + "</blockquote>"]
     notify("\n".join(lines))
     db = Database.open(os.getenv("PERCH_DB_URL"))
     if db:
@@ -1454,33 +1601,76 @@ def follow_ups(cfg):
         db.close()
 
 
-def practice_alert(cfg):
-    """One harmless sample alert, stored in the database so its buttons can be tried."""
+LOOK = 2   # raise this when the alert layout changes: the next run shows one example, once
+
+
+def sample_job():
+    """A made-up job for test alerts: (item, tags, label)."""
     stamp = datetime.now(timezone.utc)
-    item = {"id": f"practice:{stamp.isoformat()}", "source": "practice", "title": "Practice alert (tap a button)",
-            "org": "perch", "place": "Colombo", "kind": "", "closing": "", "link": "https://github.com",
-            "published": stamp, "body": "", "stars": 3}
-    item["_fp"] = fingerprint(item["id"])
-    item.update(_liked=True, _stars=3, _tags=[], _sent=stamp)
+    closes = (local_now() + timedelta(days=5)).date()
+    item = {"id": f"practice:{stamp.isoformat()}", "source": "practice", "title": "Junior Data Analyst",
+            "org": "Example Company (Pvt) Ltd", "place": "Colombo", "kind": "Full-time",
+            "closing": closes.isoformat(), "_closes": closes, "link": "https://www.topjobs.lk/",
+            "published": stamp - timedelta(minutes=25), "body": "", "stars": 3}
+    return item, ["sql", "python", "power bi", "excel"], "perch test"
+
+
+def practice_alert(cfg):
+    """One made-up alert, to see how alerts look. With the database, its buttons can be tried too."""
+    item, tags, label = sample_job()
     db = Database.open(os.getenv("PERCH_DB_URL"))
-    if not db:
-        sys.exit(f"practice alert needs the database ({Database.last_problem})")
-    db.record({"practice": ("Practice", "practice")}, {}, [item], {})
-    db.close()
-    ok = send_telegram(item, [], "Practice", cfg)
+    if db:
+        item["_fp"] = fingerprint(item["id"])
+        item.update(_liked=True, _stars=3, _tags=tags, _sent=item["published"])
+        db.record({"practice": ("Practice", "practice")}, {}, [item], {})
+        db.close()
+    ok = send_telegram(item, tags, label, cfg, intro="🧪 Test alert: a made-up job, to show how alerts look")
     print(f"practice alert sent={ok}")
 
 
-def send_telegram(item, tags, label, cfg=None):
+def show_new_look(items, cfg, labels):
+    """Once per new layout: say so, and show one job that's open right now in it."""
+    best = None
+    for x in items:
+        if x.get("_sent") or x["source"] not in labels:
+            continue
+        ok, tags = matches(x, cfg)
+        if ok:
+            st = stars(x, cfg)
+            key = (st, x.get("published") or datetime.min.replace(tzinfo=timezone.utc))
+            if best is None or key > best[0]:
+                best = (key, x, tags, st)
+    if not notify("✨ <b>perch has a new look!</b>\nJob alerts now look like the one below. Tap <b>View &amp; "
+                  "apply</b> to open the ad, or a #tag to see every alert with that skill."):
+        return False
+    time.sleep(1)
+    if best:
+        _, x, tags, st = best
+        x = {k: v for k, v in x.items() if k != "_fp"}   # an example only: no buttons to store taps for
+        x["stars"] = st
+        send_telegram(x, tags, labels[x["source"]], cfg,
+                      intro="Example: a job that's open right now (you may have seen it before)")
+    else:
+        item, tags, label = sample_job()
+        send_telegram(item, tags, label, cfg, intro="Example: a made-up job")
+    return True
+
+
+def send_telegram(item, tags, label, cfg=None, intro=None):
     token, chat = os.getenv("TELEGRAM_BOT_TOKEN"), os.getenv("TELEGRAM_CHAT_ID")
     if not (token and chat):
         return False
-    e = html.escape
-    esc = {k: e(v) if isinstance(v, str) else v for k, v in item.items()}
-    lines = message_lines(esc, [e(t) for t in tags], e(label), lambda s: f"<b>{s}</b>")
-    lines.append(f'🔗 <a href="{e(item["link"])}">Open</a>')
-    markup = tap_buttons(item["_fp"], cfg or {}) if os.getenv("PERCH_DB_URL") and item.get("_fp") else None
-    return telegram_text(token, chat, "\n".join(lines), markup)
+    text = telegram_card(item, tags, label, cfg or {}, intro)
+    link = item.get("link") or ""
+    rows = [[{"text": "🔗 View & apply", "url": link}]] if link_ok(link) else []
+    if os.getenv("PERCH_DB_URL") and item.get("_fp"):
+        rows += tap_buttons(item["_fp"], cfg or {})["inline_keyboard"]
+    if rows and telegram_text(token, chat, text, {"inline_keyboard": rows}):
+        return True
+    # no usable button (or Telegram refused it): put the link in the text instead
+    if link_ok(link):
+        text += f'\n🔗 <a href="{html.escape(link)}">View &amp; apply</a>'
+    return telegram_text(token, chat, text)
 
 
 def send_discord(item, tags, label):
@@ -1780,6 +1970,12 @@ def main():
     notes = update_health(cfg, labels, results, stats, send=not args.seed)
     if notes:
         print(f"{notes} health note(s)")
+    if not args.seed and os.getenv("TELEGRAM_BOT_TOKEN") and os.getenv("TELEGRAM_CHAT_ID"):
+        h = load_json(HEALTH_PATH, {})
+        if h.get("look") != LOOK and show_new_look(items, cfg, labels):
+            h["look"] = LOOK
+            HEALTH_PATH.write_text(json.dumps(h, indent=1, sort_keys=True) + "\n", encoding="utf-8")
+            print("new look shown")
     remember(items)
     if opinions:
         db = Database.open(os.getenv("PERCH_DB_URL"))

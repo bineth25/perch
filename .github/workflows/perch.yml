@@ -17,7 +17,7 @@ on:
         type: boolean
         default: false
       test_alert:
-        description: Send one practice alert with buttons instead of checking (only works once the optional database is set up)
+        description: Send a made-up test alert to Telegram to see how alerts look (no real job)
         type: boolean
         default: false
       health_check:
