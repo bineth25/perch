@@ -164,6 +164,18 @@ def fetch_or_relay(url, relays, method="GET", json_body=None, params=None, used=
         except (requests.HTTPError, requests.ConnectionError, requests.Timeout) as exc:
             last = exc
     if not relays:
+        # a site that said "too many" or "not now" often lets the same visitor in a little later
+        resp = getattr(last, "response", None)
+        if resp is not None and resp.status_code in (403, 429, 503):
+            wait = resp.headers.get("Retry-After", "")
+            time.sleep(min(int(wait), 30) if wait.isdigit() else 15)
+            try:
+                body = fetch(url)
+                if used is not None:
+                    used.append(0)
+                return body
+            except (requests.HTTPError, requests.ConnectionError, requests.Timeout) as exc:
+                last = exc
         raise last
     for i, relay in enumerate(relays, 1):
         try:
