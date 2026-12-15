@@ -15,17 +15,17 @@
    "sent": 4
   },
   "2026-12-15": {
-   "checks": 1946,
-   "errors": 44,
+   "checks": 1987,
+   "errors": 45,
    "new": 30,
-   "runs": 48,
+   "runs": 49,
    "sent": 0
   }
  },
  "db": "no url",
  "loft": "no url",
  "look": 2,
- "reported": "2026-12-13",
+ "reported": "2026-12-14",
  "src": {
   "02f29ea83577bcc42722": {
    "ok": "2026-12-15"
@@ -61,9 +61,10 @@
   },
   "443ae1e6c90b3cb7e989": {},
   "44a3e1b195244d6d39c1": {
-   "f": 5,
+   "f": 6,
    "ok": "2026-12-15",
    "since": "Tue 15 Dec, 07:10 AM",
+   "w": 1,
    "why": "HTTPError 403"
   },
   "4612e4b2d4318e40dc34": {
