@@ -15,10 +15,10 @@
    "sent": 4
   },
   "2026-12-15": {
-   "checks": 3972,
-   "errors": 85,
+   "checks": 4012,
+   "errors": 87,
    "new": 276,
-   "runs": 98,
+   "runs": 99,
    "sent": 1
   }
  },
@@ -59,9 +59,13 @@
   "36cffe1088927a59e361": {
    "ok": "2026-12-15"
   },
-  "443ae1e6c90b3cb7e989": {},
-  "44a3e1b195244d6d39c1": {
+  "443ae1e6c90b3cb7e989": {
    "f": 1,
+   "since": "Tue 15 Dec, 04:10 PM",
+   "why": "HTTPError 502"
+  },
+  "44a3e1b195244d6d39c1": {
+   "f": 2,
    "ok": "2026-12-15",
    "since": "Tue 15 Dec, 04:00 PM",
    "why": "HTTPError 403"
