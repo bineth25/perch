@@ -15,11 +15,11 @@
    "sent": 2
   },
   "2026-12-18": {
-   "checks": 3598,
+   "checks": 3683,
    "errors": 62,
-   "new": 2555,
-   "runs": 73,
-   "sent": 55
+   "new": 2609,
+   "runs": 74,
+   "sent": 57
   }
  },
  "db": "no url",
