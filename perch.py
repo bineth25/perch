@@ -196,6 +196,8 @@ def fetch_or_relay(url, relays, method="GET", json_body=None, params=None, used=
 def slug_title(url):
     """'.../careers/283/2026-09-account-manager-sri-lanka' -> 'Account Manager Sri Lanka'"""
     seg = [x for x in urlparse(url).path.split("/") if x]
+    while len(seg) > 1 and seg[-1].isdigit():                  # ".../housekeeping-staff/10085"
+        seg.pop()
     slug = seg[-1] if seg else ""
     slug = re.sub(r"^\d{4}-\d{2}-", "", slug)                 # leading 2026-09-
     slug = re.sub(r"(-ref-?\d+|-copy|-\d{1,2})$", "", slug, flags=re.I)
@@ -416,6 +418,9 @@ def embedded_json(page, how):
             re.search(rf'<input[^>]*\bvalue="[^"]*"[^>]*\bid="{re.escape(how[6:])}"', text)
         v = m and re.search(r'value="([^"]*)"', m.group(0))
         return json.loads(html.unescape(v.group(1))) if v else []
+    if how.startswith("var:"):        # a script that sets a variable, e.g. "var:window.initialData"
+        m = re.search(re.escape(how[4:]) + r"\s*=\s*", text)
+        return json.JSONDecoder().raw_decode(text[m.end():])[0] if m else {}
     raise ValueError(f"unknown embedded kind {how}")
 
 
@@ -637,6 +642,9 @@ def read_links(name, src, get):
         u = urlparse(href)
         link = urlunparse(u._replace(query="", fragment="")) if src.get("drop_query", True) else href
         text = strip_html(m.group(2))
+        if not text:                    # a card whose whole area is one empty link: its label names the job
+            label = re.search(r"""\b(?:aria-label|title)=["']([^"']+)["']""", m.group(0)[:m.group(0).find(">") + 1], re.I)
+            text = html.unescape(label.group(1)).strip() if label else ""
         if cut and text:
             text = cut.split(text)[0].strip(" -–|·")
         prev = by_link.get(link, "")
