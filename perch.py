@@ -1055,6 +1055,10 @@ def update_health(cfg, labels, results, stats, send=True):
     sources = cfg.get("sources", {})
     e = html.escape
     msgs = []
+    # Telegram gets only job alerts unless these are switched on in the config. The state below is
+    # still kept either way, so switching them back on doesn't bring a burst of old news.
+    site_news = bool(cfg.get("site_warnings", False))     # ⚠️ not working / ✅ back / 🤔 no openings
+    checkin = bool(cfg.get("daily_checkin", False))       # ☀️ yesterday's numbers each morning
 
     for name, (n, err) in results.items():
         src = sources[name]
@@ -1073,14 +1077,14 @@ def update_health(cfg, labels, results, stats, send=True):
             st.setdefault("since", stamp)
             st["why"] = err
             if st["f"] >= limit and not st.get("w"):
-                msgs.append(f"⚠️ <b>{label} isn't working</b>\n"
+                site_news and msgs.append(f"⚠️ <b>{label} isn't working</b>\n"
                             f"{st['f']} checks in a row failed, since {st['since']}.\n"
                             f"<i>Reason: {e(err)}</i>\n\n"
                             f"No jobs will come from it until it recovers. The site may be down or may have "
                             f"changed its layout. You'll get a ✅ when it's back.")
                 st["w"] = 1
             continue
-        if st.get("w"):
+        if st.get("w") and site_news:
             msgs.append(f"✅ <b>{label} is back</b>\nWorking again after {plural(st['f'], 'failed check')}.")
         for k in ("f", "since", "why", "w"):
             st.pop(k, None)
@@ -1090,7 +1094,7 @@ def update_health(cfg, labels, results, stats, send=True):
         elif is_company and st.get("ok") and not st.get("sw"):
             quiet = (datetime.strptime(today, "%Y-%m-%d") - datetime.strptime(st["ok"], "%Y-%m-%d")).days
             if quiet >= stale_days:
-                msgs.append(f"🤔 <b>{label}</b> has had no openings for {quiet} days.\n"
+                site_news and msgs.append(f"🤔 <b>{label}</b> has had no openings for {quiet} days.\n"
                             f"<i>They may just not be hiring right now, or the page may have changed.</i>")
                 st["sw"] = 1
 
@@ -1103,7 +1107,7 @@ def update_health(cfg, labels, results, stats, send=True):
     yesterday = (now - timedelta(days=1)).strftime("%Y-%m-%d")
     if now.hour >= int(cfg.get("summary_hour", 8)) and h.get("reported") != yesterday:
         y = days.get(yesterday)
-        if y:
+        if y and checkin:
             names = [n for n, s in sources.items() if s.get("enabled", True)]
             # the ones you were warned about that haven't come back yet
             broken = [labels.get(n, n) for n in names if src_state.get(fingerprint(f"health:{n}"), {}).get("w")]
