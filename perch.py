@@ -48,7 +48,7 @@ ROOT = Path(__file__).resolve().parent
 CONFIG_PATH = ROOT / "config.json"
 SEEN_PATH = ROOT / "seen.json"
 HEALTH_PATH = ROOT / "health.json"
-SEEN_LIMIT = 5000
+SEEN_LIMIT = 50000   # posts remembered; posts a site still lists are never the ones forgotten
 USER_AGENT = ("Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 "
               "(KHTML, like Gecko) Chrome/128.0 Safari/537.36")
 LOCAL_TZ = timedelta(hours=5, minutes=30)
@@ -1881,9 +1881,10 @@ def main():
 
     # A source seen for the first time is learned silently, so adding a company never floods you.
     new_fps = []
-    fresh = {n for n in ok_sources if fingerprint(f"seeded:{n}") not in seen_set}
+    # ("seeded2": every source was re-learned once after the memory grew from 5,000 posts to 50,000)
+    fresh = {n for n in ok_sources if fingerprint(f"seeded2:{n}") not in seen_set}
     for n in fresh:
-        new_fps.append(fingerprint(f"seeded:{n}"))
+        new_fps.append(fingerprint(f"seeded2:{n}"))
         seen_set.add(new_fps[-1])
     learned = 0
     for item in items:
@@ -2015,7 +2016,11 @@ def main():
             except Exception:
                 pass
             lf.close()
-    SEEN_PATH.write_text(json.dumps((seen + new_fps)[-SEEN_LIMIT:], indent=0) + "\n", encoding="utf-8")
+    # oldest first, but anything still listed (and each source's own marker) moves to the end, so trimming
+    # only ever forgets posts that sites have taken down
+    listed = {fingerprint(i["id"]) for i in items} | {fingerprint(f"seeded2:{n}") for n in ok_sources}
+    keep = [f for f in seen if f not in listed] + [f for f in seen if f in listed] + new_fps
+    SEEN_PATH.write_text(json.dumps(keep[-SEEN_LIMIT:], indent=0) + "\n", encoding="utf-8")
     stats.update(new=fresh_posts, sent=sent)
     notes = update_health(cfg, labels, results, stats, send=not args.seed)
     if notes:
