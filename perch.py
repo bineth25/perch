@@ -654,11 +654,34 @@ def read_links(name, src, get):
     return out
 
 
+def read_rooster(name, src, get):
+    """Every company's careers page on Rooster (rooster.jobs), `batch` companies per request. Companies are
+    numbered from 1 and new ones join at the end, so it reads on until two batches in a row are unused."""
+    url = src.get("url", "https://api.rooster.jobs/integration/graphql")
+    size = int(src.get("batch", 100))
+    out, start, unused = [], 1, 0
+    while unused < 2 and start <= int(src.get("max_id", 20000)):
+        fields = " ".join(f"c{i}: fetchOneCompanyPublic(id: {i}) {{ name activeJobs {{ id title location jobType }} }}"
+                          for i in range(start, start + size))
+        data = json.loads(get(url, method="POST", json_body={"query": "{ " + fields + " }"})).get("data") or {}
+        found = [c for c in data.values() if c]
+        unused = 0 if found else unused + 1
+        for c in found:
+            for j in c.get("activeJobs") or []:
+                if j.get("title") and j.get("id"):
+                    out.append(new_item(name, src, id=f"rooster:{j['id']}", title=j["title"],
+                                        link=f"https://boards.rooster.jobs/jobs/{j['id']}",
+                                        place=j.get("location") or "", kind=j.get("jobType") or "",
+                                        org=(c.get("name") or "").strip(), company=False))
+        start += size
+    return out
+
+
 READERS = {"rss": read_rss, "table": read_table, "lever": read_lever, "workable": read_workable,
            "smartrecruiters": read_smartrecruiters, "workday": read_workday, "recruiterbox": read_recruiterbox, "json": read_json,
            "jsonld": read_jsonld, "links": read_links, "greenhouse": read_greenhouse, "ashby": read_ashby,
            "xpressjobs": read_xpressjobs, "himalayas": read_himalayas, "jobicy": read_jobicy, "remoteok": read_remoteok,
-           "remotive": read_remotive}
+           "remotive": read_remotive, "rooster": read_rooster}
 COMPANY_TYPES = {"lever", "workable", "smartrecruiters", "workday", "recruiterbox", "json", "jsonld", "links",
                  "greenhouse", "ashby"}
 
@@ -702,6 +725,8 @@ def location_ok(item, src, cfg=None):
     if not want:
         return True
     place = "" if item["place"] == src.get("place") else item["place"]  # ignore the config's default place
+    if src.get("location_strict"):    # the job's own location field only (an ad's text can mention home office)
+        return bool(contains_any(place, want))
     hay = " ".join([place, item["title"], item["body"][:400], re.sub(r"[-_/]", " ", item["link"])])
     return bool(contains_any(hay, want))
 
@@ -826,7 +851,7 @@ def message_lines(item, tags, label, bold):
 # ---------- how messages look in Telegram ----------
 
 FIT_WORDS = {3: "Top match", 2: "Good match", 1: "Worth a look"}
-BOARD_TYPES = {"rss", "table", "xpressjobs", "himalayas", "jobicy", "remoteok", "remotive"}
+BOARD_TYPES = {"rss", "table", "xpressjobs", "himalayas", "jobicy", "remoteok", "remotive", "rooster"}
 # capitals that titles taken from a page address ("ai-engineer-at-x") have lost
 SLUG_CAPS = {w.lower(): w for w in ("AI", "ML", "LLM", "LLMs", "BI", "AWS", "GCP", "SQL", "ETL", "ELT", "NLP", "QA",
                                     "UI", "UX", "API", "APIs", "RAG", "MLOps", "DevOps", "IoT", "ERP", "SAP", "CRM",
