@@ -1055,10 +1055,10 @@ def update_health(cfg, labels, results, stats, send=True):
     sources = cfg.get("sources", {})
     e = html.escape
     msgs = []
-    # Telegram gets only job alerts unless these are switched on in the config. The state below is
+    # Site warnings stay out of Telegram unless switched on in the config. The state below is
     # still kept either way, so switching them back on doesn't bring a burst of old news.
     site_news = bool(cfg.get("site_warnings", False))     # ⚠️ not working / ✅ back / 🤔 no openings
-    checkin = bool(cfg.get("daily_checkin", False))       # ☀️ yesterday's numbers each morning
+    checkin = bool(cfg.get("daily_checkin", True))        # ☀️ yesterday's numbers each morning
 
     for name, (n, err) in results.items():
         src = sources[name]
