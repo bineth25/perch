@@ -15,17 +15,17 @@
    "sent": 3
   },
   "2026-12-20": {
-   "checks": 4247,
-   "errors": 43,
+   "checks": 4330,
+   "errors": 44,
    "new": 18,
-   "runs": 51,
+   "runs": 52,
    "sent": 0
   }
  },
  "db": "no url",
  "loft": "no url",
  "look": 2,
- "reported": "2026-12-18",
+ "reported": "2026-12-19",
  "src": {
   "02f29ea83577bcc42722": {
    "ok": "2026-12-20"
@@ -101,7 +101,7 @@
   },
   "443ae1e6c90b3cb7e989": {},
   "44a3e1b195244d6d39c1": {
-   "f": 1,
+   "f": 2,
    "ok": "2026-12-20",
    "since": "Sun 20 Dec, 07:50 AM",
    "why": "HTTPError 403"
