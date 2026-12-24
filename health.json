@@ -15,10 +15,10 @@
    "sent": 1
   },
   "2026-12-24": {
-   "checks": 3325,
-   "errors": 34,
-   "new": 5,
-   "runs": 40,
+   "checks": 3407,
+   "errors": 35,
+   "new": 20,
+   "runs": 41,
    "sent": 0
   }
  },
@@ -101,7 +101,7 @@
   },
   "443ae1e6c90b3cb7e989": {},
   "44a3e1b195244d6d39c1": {
-   "f": 4,
+   "f": 5,
    "ok": "2026-12-24",
    "since": "Thu 24 Dec, 05:41 AM",
    "why": "HTTPError 403"
